@@ -1,0 +1,98 @@
+// A tree that moves in the wind. One material serves the bark and the leaves
+// (set `leaf` to 1 for the leaves), so both bend together.
+//
+// The motion is layered, from slow to fast:
+//   1. Sway: the whole tree leans and rocks downwind. The base stays put and
+//      the bend grows with height squared, like a real trunk.
+//   2. Branch bob: parts of the crown move out of step with each other. The
+//      phase comes from the position, so nearby points move together and a
+//      leaf card stays attached to its twig.
+//   3. Leaf flutter: each small card trembles on its own. Its phase and how
+//      free each corner is come from the model's second UV set ("WindData",
+//      written by blender_models/tree/make_tree.py): uv1.x = phase,
+//      1 - uv1.y = flutter weight (0 at the twig, 1 at the free edge, 0 on
+//      bark; the glTF exporter stores V flipped).
+//   On top of all three, gusts make the wind rise and fall.
+//
+// The vertex hook also runs in the shadow pass, so shadows move with it.
+material {
+  name: "TreeWind",
+  shading_model: lit,
+  blending: opaque,
+  culling: none,
+  parameters: [
+    { type: sampler2d, name: base_color_texture, hint: default_white },
+    { type: sampler2d, name: normal_texture, hint: default_normal },
+    // Seconds; advanced by the app every frame.
+    { type: float, name: time, default: 0.0 },
+    // 0 = still air, 1 = strong wind.
+    { type: float, name: strength, default: 0.4 },
+    // World-space direction the wind blows towards (x, z).
+    { type: vec2, name: wind_direction, default: [1.0, 0.3] },
+    // Model height in metres, so the bend is 0 at the base and 1 at the top.
+    { type: float, name: height, default: 6.7 },
+    // 1 for the leaf cards: cut out by the texture's alpha.
+    { type: float, name: leaf, default: 0.0 },
+    { type: float, name: roughness, default: 0.9 },
+    { type: float, name: alpha_cutoff, default: 0.5 },
+  ],
+}
+
+vertex {
+  void Vertex(inout VertexInputs vertex) {
+    float t = material_params.time;
+    float s = material_params.strength;
+    vec3 p = vertex.position;
+    vec3 dir = normalize(vec3(material_params.wind_direction.x, 0.0,
+                              material_params.wind_direction.y));
+    vec3 across = vec3(-dir.z, 0.0, dir.x);
+
+    // Gusts: two slow, unrelated waves, so the rhythm never repeats exactly.
+    float gust = 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 0.31)) *
+                 (0.5 + 0.5 * sin(t * 0.53 + 1.7));
+    float wind = s * gust;
+
+    // 1. Sway: a steady lean plus a slow rock, bending with height squared.
+    float h = clamp(p.y / material_params.height, 0.0, 1.0);
+    float bend = h * h;
+    float rock = sin(t * 0.8) * 0.35 + sin(t * 1.37 + 0.6) * 0.15;
+    vec3 offset = dir * (0.45 * wind + 0.25 * wind * rock) * bend;
+    offset += across * sin(t * 0.67 + 1.1) * 0.08 * wind * bend;
+
+    // 2. Branch bob: grows with distance from the trunk, so the trunk itself
+    // stays calm while the crown churns.
+    float reach = clamp(length(p.xz) / 2.5, 0.0, 1.0) * h;
+    float bob = sin(t * 2.3 + dot(p, vec3(1.3, 0.7, 1.1)));
+    float bob2 = sin(t * 3.1 + dot(p, vec3(-0.9, 1.4, 0.6)));
+    offset += (vec3(0.0, bob, 0.0) * 0.07 + dir * bob2 * 0.06 +
+               across * bob * 0.04) * wind * reach;
+
+    // 3. Leaf flutter: fast, per card.
+    float flutter = (1.0 - vertex.uv1.y) * material_params.leaf;
+    float phase = vertex.uv1.x * 6.2831853;
+    float f = sin(t * 11.0 + phase) * 0.6 + sin(t * 17.3 + phase * 3.0) * 0.4;
+    vec3 n = normalize(vertex.world_normal);
+    offset += (n * 0.05 + vec3(0.0, 0.025, 0.0)) * f * flutter *
+              (0.25 + wind);
+
+    vertex.world_position += offset;
+  }
+}
+
+fragment {
+  void Surface(inout MaterialInputs material) {
+    vec2 uv = GetUV0();
+    vec4 base = texture(base_color_texture, uv);
+    if (material_params.leaf > 0.5 && base.a < material_params.alpha_cutoff) {
+      discard;
+    }
+    material.base_color = vec4(SRGBToLinear(base.rgb), 1.0);
+    material.metallic = 0.0;
+    material.roughness = material_params.roughness;
+    material.specular = material_params.leaf > 0.5 ? 0.25 : 0.5;
+    material.normal = material_params.leaf > 0.5
+        ? normalize(GetWorldNormal())
+        : PerturbNormal(normal_texture, GetWorldNormal(), v_viewvector, uv,
+                        1.0);
+  }
+}

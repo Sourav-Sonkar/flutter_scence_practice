@@ -58,6 +58,9 @@ flutter:
   # the material Icons class.
   assets:
     - flutter_scene_generated/
+    # Models loaded at runtime as compact GLBs (assets/ GLBs are converted
+    # to .fsceneb with uncompressed textures, ~4x larger).
+    - models/
   uses-material-design: true
 
   # To add assets to your application, add an assets section, like this:
