@@ -1,9 +1,14 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_scene/scene.dart';
 import 'package:vector_math/vector_math.dart' as vm;
 
 /// One tree made in Blender (blender_models/tree), standing on a lawn and
 /// moving in the wind. Drag to orbit, scroll or pinch to zoom.
+///
+/// `?trees=N` in the page URL plants a grove of N trees instead, drawn with
+/// instancing (one draw per tree part, whatever N is), to measure the cost.
 class TreeView extends StatefulWidget {
   const TreeView({super.key});
 
@@ -51,17 +56,7 @@ class _TreeViewState extends State<TreeView> {
   final CameraComponent _camera = CameraComponent(
     projection: PerspectiveProjection(near: 0.1, far: 400),
   );
-  final OrbitCameraController _orbit = OrbitCameraController(
-    target: vm.Vector3(0, 3.2, 0),
-    distance: 15,
-    azimuth: -0.7,
-    polar: 0.18,
-    minDistance: 2,
-    maxDistance: 60,
-    minPolar: -0.1,
-    maxPolar: 1.3,
-    smoothing: 0.2,
-  );
+  late final OrbitCameraController _orbit;
   final List<_WindPart> _parts = [];
   final ValueNotifier<double> _wind = ValueNotifier(0.4);
   final ValueNotifier<String> _status = ValueNotifier('');
@@ -133,13 +128,67 @@ class _TreeViewState extends State<TreeView> {
         primitive.material = wind;
       }
     }
-    _scene.add(tree);
+    final count = int.tryParse(Uri.base.queryParameters['trees'] ?? '') ?? 1;
+    if (count <= 1) {
+      _scene.add(tree);
+    } else {
+      _scene.add(_grove(tree, count));
+    }
+
+    _orbit = OrbitCameraController(
+      target: vm.Vector3(0, count > 1 ? 2.5 : 3.2, 0),
+      distance: count > 1 ? 26 + count * 0.9 : 15,
+      azimuth: -0.7,
+      polar: count > 1 ? 0.35 : 0.18,
+      minDistance: 2,
+      maxDistance: 120,
+      minPolar: -0.1,
+      maxPolar: 1.3,
+      smoothing: 0.2,
+    );
 
     _cameraNode
       ..addComponent(_camera)
       ..addComponent(_orbit);
     _scene.add(_cameraNode);
     if (mounted) setState(() => _ready = true);
+  }
+
+  /// [count] copies of [tree] scattered over a clearing, each with its own
+  /// turn, size and wind timing. Every tree part becomes one instanced mesh.
+  Node _grove(Node tree, int count) {
+    final rnd = Random(7);
+    final spots = <vm.Vector2>[];
+    while (spots.length < count) {
+      final r = 7.0 * sqrt(count.toDouble()) * sqrt(rnd.nextDouble());
+      final a = rnd.nextDouble() * 2 * pi;
+      final p = vm.Vector2(cos(a) * r, sin(a) * r);
+      if (spots.every((q) => q.distanceTo(p) > 5.5)) spots.add(p);
+    }
+    final grove = Node(name: 'grove');
+    for (final node in tree.meshNodes) {
+      final local = node.globalTransform;
+      for (final primitive in node.mesh!.primitives) {
+        final mesh = InstancedMesh(
+          geometry: primitive.geometry,
+          material: primitive.material,
+          cullInstances: true,
+        );
+        for (var i = 0; i < count; i++) {
+          final place = vm.Matrix4.compose(
+            vm.Vector3(spots[i].x, 0, spots[i].y),
+            vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), i * 2.39996),
+            vm.Vector3.all(0.85 + 0.3 * ((i * 0.618) % 1)),
+          );
+          mesh.addInstance(
+            place * local,
+            color: vm.Vector4((i * 0.618034) % 1, 1, 1, 1),
+          );
+        }
+        grove.add(Node()..addComponent(InstancedMeshComponent(mesh)));
+      }
+    }
+    return grove;
   }
 
   void _onTick(Duration elapsed, double dt) {

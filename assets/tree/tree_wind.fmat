@@ -14,6 +14,9 @@
 //      bark; the glTF exporter stores V flipped).
 //   On top of all three, gusts make the wind rise and fall.
 //
+// The instance colour is not used for shading; its red channel carries a
+// per-tree phase.
+//
 // The vertex hook also runs in the shadow pass, so shadows move with it.
 material {
   name: "TreeWind",
@@ -40,7 +43,9 @@ material {
 
 vertex {
   void Vertex(inout VertexInputs vertex) {
-    float t = material_params.time;
+    // Each tree gets its own timing from its instance colour's red channel
+    // (a lone tree has white, 1.0), so a grove does not sway in lockstep.
+    float t = material_params.time + vertex.color.r * 37.0;
     float s = material_params.strength;
     vec3 p = vertex.position;
     vec3 dir = normalize(vec3(material_params.wind_direction.x, 0.0,
